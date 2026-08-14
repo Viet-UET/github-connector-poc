@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/owner/repository",
+  "access_token": "personal_access_token_here",
+  "since": "2026-08-01"
+}

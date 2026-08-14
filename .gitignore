@@ -1,0 +1,15 @@
+# Output directories
+output/
+output_incremental/
+output_config/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Environment variables
+.env
+
+# Custom configs
+config_test.json
