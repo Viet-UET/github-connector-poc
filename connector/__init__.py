@@ -10,15 +10,11 @@ Architecture:
     Writer  →  JSON output
 """
 
-from connector.github_client import GitHubClient
-from connector.http_stream import HttpStream
 from connector.github_stream import GithubStream
 from connector.state import StateManager
 from connector.writer import write_stream
 
 __all__ = [
-    "GitHubClient",
-    "HttpStream",
     "GithubStream",
     "StateManager",
     "write_stream",

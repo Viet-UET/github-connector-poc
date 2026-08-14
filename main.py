@@ -52,13 +52,9 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from connector.github_client import (
-    AuthenticationError,
-    GitHubApiError,
-    GitHubClient,
-    RateLimitError,
-    RepoNotFoundError,
-)
+import requests
+from airbyte_cdk.models import SyncMode
+from airbyte_cdk.sources.streams.http.requests_native_auth import TokenAuthenticator
 from connector.state import StateManager
 from connector.streams import (
     CommitsStream,
@@ -162,25 +158,24 @@ def load_config(config_path: str) -> Dict:
 # ---------------------------------------------------------------------------
 
 def check_connection(
-    client: GitHubClient,
+    authenticator: Optional[TokenAuthenticator],
     owner: str,
     repo: str,
 ) -> Tuple[bool, Optional[str]]:
     """Verify that the connector can reach the GitHub API and access
     the target repository.
-
-    In the real Airbyte CDK, ``Source.check_connection()`` returns
-    ``(True, None)`` on success or ``(False, error_message)`` on failure.
-    This is called before any data extraction begins.
-
-    Returns
-    -------
-    tuple[bool, str | None]
-        ``(True, None)`` if connection is successful.
-        ``(False, error_message)`` if connection fails.
     """
     try:
-        response = client.get(f"/repos/{owner}/{repo}")
+        headers = authenticator.get_auth_header() if authenticator else {}
+        response = requests.get(f"https://api.github.com/repos/{owner}/{repo}", headers=headers)
+        if response.status_code == 404:
+            return False, f"Repository '{owner}/{repo}' not found."
+        elif response.status_code == 401:
+            return False, "Authentication failed. Invalid token."
+        elif response.status_code == 403 and "rate limit" in response.text.lower():
+            return False, "Rate limit exceeded."
+        response.raise_for_status()
+        
         repo_data = response.json()
         logger.info(
             "Connection check passed: %s (%s)",
@@ -188,22 +183,7 @@ def check_connection(
             "private" if repo_data.get("private") else "public",
         )
         return True, None
-    except RepoNotFoundError:
-        return False, (
-            f"Repository '{owner}/{repo}' not found. "
-            "Check the URL and ensure your token has access."
-        )
-    except AuthenticationError:
-        return False, (
-            "Authentication failed. Your GitHub token may be "
-            "invalid or expired."
-        )
-    except RateLimitError:
-        return False, (
-            "Rate limit exceeded during connection check. "
-            "Please provide a valid --token."
-        )
-    except GitHubApiError as exc:
+    except Exception as exc:
         return False, f"Connection check failed: {exc}"
 
 
@@ -212,36 +192,21 @@ def check_connection(
 # ---------------------------------------------------------------------------
 
 def build_streams(
-    client: GitHubClient,
+    authenticator: Optional[TokenAuthenticator],
     owner: str,
     repo: str,
     since: Optional[str] = None,
 ) -> List:
-    """Instantiate all streams in the desired run order.
-
-    If ``since`` is provided, configure incremental streams to only
-    fetch records updated after that date.
-    """
+    if since and len(since) == 10:
+        since = f"{since}T00:00:00Z"
+        
     streams = [
-        RepositoryStream(client, owner, repo),
-        IssuesStream(client, owner, repo),
-        PullRequestsStream(client, owner, repo),
-        CommitsStream(client, owner, repo),
-        UsersStream(client, owner, repo),
+        RepositoryStream(owner=owner, repo=repo, authenticator=authenticator),
+        IssuesStream(owner=owner, repo=repo, since=since, authenticator=authenticator),
+        PullRequestsStream(owner=owner, repo=repo, since=since, authenticator=authenticator),
+        CommitsStream(owner=owner, repo=repo, since=since, authenticator=authenticator),
+        UsersStream(owner=owner, repo=repo, authenticator=authenticator),
     ]
-
-    # Configure incremental streams
-    if since:
-        # Normalise to ISO 8601 if just a date was given
-        if len(since) == 10:  # "2026-08-01"
-            since = f"{since}T00:00:00Z"
-        for stream in streams:
-            if hasattr(stream, "set_since"):
-                stream.set_since(since)
-                logger.info(
-                    "Incremental: %s since %s", stream.name, since,
-                )
-
     return streams
 
 
@@ -346,12 +311,12 @@ def main() -> int:
     if since:
         logger.info("Since      : %s", since)
 
-    # ── 3. Build client ─────────────────────────────────────────────────
-    client = GitHubClient(token=token)
+    # ── 3. Build authenticator ──────────────────────────────────────────
+    authenticator = TokenAuthenticator(token) if token else None
 
     # ── 4. Check connection (Airbyte CDK pattern) ───────────────────────
     logger.info("Running connection check ...")
-    success, error_msg = check_connection(client, owner, repo)
+    success, error_msg = check_connection(authenticator, owner, repo)
     if not success:
         logger.error("Connection check FAILED: %s", error_msg)
         return 1
@@ -372,7 +337,7 @@ def main() -> int:
                 )
 
     # ── 6. Run streams ──────────────────────────────────────────────────
-    streams = build_streams(client, owner, repo, since=since)
+    streams = build_streams(authenticator, owner, repo, since=since)
     results: Dict[str, int] = {}
     sync_start = datetime.now(timezone.utc).isoformat()
 
@@ -380,7 +345,7 @@ def main() -> int:
     for stream in streams:
         logger.info(">> Fetching '%s' ...", stream.name)
         try:
-            records_list = list(stream.read_records())
+            records_list = list(stream.read_records(sync_mode=SyncMode.full_refresh))
             count = write_stream(
                 stream_name=stream.name,
                 records=iter(records_list),
@@ -393,8 +358,8 @@ def main() -> int:
             )
 
             # Update state for incremental streams
-            if records_list and hasattr(stream, "cursor_field"):
-                cursor_field = stream.cursor_field
+            cursor_field = getattr(stream, "cursor_field", None)
+            if records_list and cursor_field and isinstance(cursor_field, str):
                 # Find the max cursor value among records
                 cursor_values = [
                     r.get(cursor_field) for r in records_list
@@ -406,16 +371,7 @@ def main() -> int:
                         stream.name, "updated_at", max_cursor,
                     )
 
-        except RepoNotFoundError as exc:
-            logger.error("Stream '%s' failed: %s", stream.name, exc)
-            return 1
-        except RateLimitError as exc:
-            logger.error("Stream '%s' failed: %s", stream.name, exc)
-            return 2
-        except AuthenticationError as exc:
-            logger.error("Stream '%s' failed: %s", stream.name, exc)
-            return 1
-        except GitHubApiError as exc:
+        except Exception as exc:
             logger.error("Stream '%s' failed: %s", stream.name, exc)
             return 1
 

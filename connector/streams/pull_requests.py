@@ -17,7 +17,7 @@ In the real Airbyte connector, ``PullRequests`` also extends
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from connector.github_stream import GithubStream
 
@@ -40,14 +40,12 @@ class PullRequestsStream(GithubStream):
     def name(self) -> str:
         return "pull_requests"
 
-    def path(self, *, next_page_token: Optional[Dict[str, Any]] = None) -> str:
+    def path(
+        self,
+        *,
+        stream_state: Mapping[str, Any] = None,
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
+    ) -> str:
         # API endpoint is /pulls, not /pull_requests
         return f"{self._base_path}/pulls"
-
-    def set_since(self, since: Optional[str]) -> None:
-        """Set the incremental ``since`` date filter.
-
-        Note: GitHub's /pulls endpoint does not support ``since`` directly.
-        We use ``sort=updated&direction=asc`` and filter client-side.
-        """
-        self._since = since

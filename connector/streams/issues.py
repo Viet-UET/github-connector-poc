@@ -21,7 +21,7 @@ field.  We implement the same pattern here.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, MutableMapping, Optional
 
 import requests
 
@@ -50,19 +50,26 @@ class IssuesStream(GithubStream):
 
     def request_params(
         self,
-        next_page_token: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        params = super().request_params(next_page_token=next_page_token)
-        # Incremental: if a since_date was set, pass it to the API
-        if hasattr(self, "_since") and self._since:
-            params["since"] = self._since
+        stream_state: Mapping[str, Any],
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
+    ) -> MutableMapping[str, Any]:
+        params = super().request_params(
+            stream_state=stream_state,
+            stream_slice=stream_slice,
+            next_page_token=next_page_token,
+        )
+        if self.since:
+            params["since"] = self.since
         return params
 
     def parse_response(
         self,
         response: requests.Response,
         *,
-        next_page_token: Optional[Dict[str, Any]] = None,
+        stream_state: Mapping[str, Any],
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
     ) -> Iterable[Mapping[str, Any]]:
         """Parse response, filtering out Pull Request records.
 
@@ -71,15 +78,4 @@ class IssuesStream(GithubStream):
         """
         for record in response.json():
             if "pull_request" not in record:
-                yield record
-
-    def set_since(self, since: Optional[str]) -> None:
-        """Set the incremental ``since`` date filter.
-
-        Parameters
-        ----------
-        since : str or None
-            ISO 8601 timestamp (e.g. ``"2026-08-01T00:00:00Z"``).
-            If None, all records are fetched (full refresh).
-        """
-        self._since = since
+                yield self.transform(record)

@@ -13,7 +13,7 @@ simpler ``/contributors`` endpoint is sufficient for our POC.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from connector.github_stream import GithubStream
 
@@ -29,6 +29,12 @@ class UsersStream(GithubStream):
     def name(self) -> str:
         return "users"
 
-    def path(self, *, next_page_token: Optional[Dict[str, Any]] = None) -> str:
+    def path(
+        self,
+        *,
+        stream_state: Mapping[str, Any] = None,
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
+    ) -> str:
         # API endpoint is /contributors, not /users
         return f"{self._base_path}/contributors"

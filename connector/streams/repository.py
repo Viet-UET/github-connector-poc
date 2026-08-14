@@ -32,14 +32,20 @@ class RepositoryStream(GithubStream):
     def name(self) -> str:
         return "repository"
 
-    def path(self, *, next_page_token: Optional[Dict[str, Any]] = None) -> str:
+    def path(
+        self,
+        *,
+        stream_state: Mapping[str, Any] = None,
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
+    ) -> str:
         # Override default because the endpoint is /repos/{owner}/{repo}
         # (no extra segment).
         return self._base_path
 
     def next_page_token(
         self, response: requests.Response,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[Mapping[str, Any]]:
         # Single-object endpoint → no pagination.
         return None
 
@@ -47,11 +53,13 @@ class RepositoryStream(GithubStream):
         self,
         response: requests.Response,
         *,
-        next_page_token: Optional[Dict[str, Any]] = None,
+        stream_state: Mapping[str, Any],
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
     ) -> Iterable[Mapping[str, Any]]:
         """The repo endpoint returns a single JSON object.
 
         We yield it as a single item so the rest of the connector
         treats every stream uniformly as 'a sequence of records'.
         """
-        yield response.json()
+        yield self.transform(response.json())

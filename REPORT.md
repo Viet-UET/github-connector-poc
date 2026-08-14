@@ -1,6 +1,5 @@
 # POC Report – GitHub Connector
 
----
 
 ## 1. Vấn đề
 
@@ -12,98 +11,40 @@ Xây dựng một GitHub Connector POC — lấy dữ liệu từ một GitHub r
 - Tham khảo kiến trúc Airbyte Python CDK và open-source GitHub connector của Airbyte
 - Giữ nguyên dữ liệu từ API, không normalize sớm
 
+## 2. Cách triển khai (Mixed Architecture)
 
-## 2. Cách triển khai
+Thay vì tự code toàn bộ từ đầu hoặc sử dụng nguyên xi thư viện đóng gói `source-github` (rất cồng kềnh và khó tùy biến), dự án sử dụng chiến lược **"Mix"**:
+- **Tái sử dụng (Reuse):** Sử dụng các module cốt lõi của thư viện `airbyte-cdk` (như `HttpStream`, `TokenAuthenticator`) để xử lý các logic chung (Gọi mạng, Phân trang, Retry tự động khi gặp lỗi 429/5xx).
+- **Tự lập trình (Custom Code):** Tự viết các luồng xử lý API cụ thể (Concrete Streams) và bộ ghi file JSON cục bộ để giữ cho ứng dụng nhẹ, độc lập và xuất ra đúng định dạng JSON thô.
 
-### 2.1 Nghiên cứu
-
-Đọc source code thực tế của:
-- `airbyte_cdk.sources.streams.http.HttpStream` — base class cho HTTP streams
-- `source_github.streams.GithubStream` — GitHub connector implementation
-- `airbyte_cdk.models.AirbyteMessage` — protocol models
-
-
-### 2.2 Cấu trúc thư mục
-
-```
-C:\Py_Task1\
-├── main.py                       # Entry point
-├── config.json.example           # Config mẫu (Airbyte-style)
-├── requirements.txt              # Chỉ 1 dependency: requests
-├── README.md                     # Documentation đầy đủ
-├── connector/
-│   ├── github_client.py          # HTTP client (auth, retry, backoff)
-│   ├── http_stream.py            # Base HttpStream (mirror CDK)
-│   ├── github_stream.py          # GitHub-specific base
-│   ├── state.py                  # State management
-│   ├── writer.py                 # JSON output
-│   └── streams/
-│       ├── repository.py
-│       ├── issues.py
-│       ├── pull_requests.py
-│       ├── commits.py
-│       └── users.py
-└── tests/                        # 39 unit tests
-    ├── test_github_client.py     # 9 tests
-    ├── test_streams.py           # 16 tests
-    ├── test_url_parser.py        # 8 tests
-    └── test_writer.py            # 6 tests
-```
-
-### 2.3 Các tính năng đã triển khai
+### 2.1 Các tính năng nổi bật
 
 | # | Tính năng | Mô tả |
 |---|---|---|
-| 1 | **CDK-faithful architecture** | Base class mirror đúng interface HttpStream của Airbyte CDK |
-| 2 | **check_connection()** | Verify repo + token trước khi chạy  |
-| 3 | **Python logging** | Logging timestamp, level (INFO/DEBUG/WARNING/ERROR) |
-| 4 | **Retry + backoff** | Auto retry khi rate limit (429) hoặc server error (5xx), đọc X-RateLimit-Reset |
-| 5 | **Incremental sync** | `--since` parameter, lưu state.json, lần chạy sau chỉ fetch data mới |
-| 6 | **Config file** | `--config config.json` giống Airbyte connector |
-| 7 | **ENV variable** | Đọc GITHUB_TOKEN từ environment variable |
-| 8 | **Unit tests** | 39 tests mocked |
-| 9 | **Error handling** | 404 (repo not found), 401 (auth failed), 422 (pagination exhausted), 429 (rate limit) |
-
-### 2.4 GitHub API endpoints sử dụng
-
-| Stream | Endpoint | Params |
-|---|---|---|
-| repository | `GET /repos/{owner}/{repo}` | — |
-| issues | `GET /repos/{owner}/{repo}/issues` | `state=all`, `sort=updated`, `direction=asc`, `since` |
-| pull_requests | `GET /repos/{owner}/{repo}/pulls` | `state=all`, `sort=updated`, `direction=asc` |
-| commits | `GET /repos/{owner}/{repo}/commits` | `since` |
-| users | `GET /repos/{owner}/{repo}/contributors` | `anon=true` |
+| 1 | **CDK Integration** | Kế thừa trực tiếp `HttpStream` chuẩn công nghiệp của Airbyte |
+| 2 | **Token Authentication** | Dùng `TokenAuthenticator` chuẩn của CDK để tự gắn Bearer Token |
+| 3 | **Auto Retry & Backoff** | CDK tự động xử lý Rate Limit (429) và Server Error (5xx) |
+| 4 | **Incremental sync** | Tham số `--since`, tự động lưu cursor vào `state.json` để chỉ tải bản ghi mới ở lần chạy sau |
+| 5 | **Data Filtering** | Lọc bỏ tự động Pull Requests ra khỏi luồng Issues (do API GitHub trộn lẫn) |
+| 6 | **Unit tests** | 27 tests tự động kiểm thử toàn bộ logic phân tích URL, Stream và Writer |
 
 ---
 
-## 3. Kết quả
+## 3. Kết quả Kiểm thử (Verification)
 
 ### 3.1 Unit Tests
 
 ```
-39 passed in 0.20s
+27 passed in 1.67s
 
-test_github_client.py   9 tests  — GET, 404, 401, 429 retry, 5xx retry, auth
-test_streams.py        16 tests  — paths, PR filter, since, transform, pagination
-test_url_parser.py      8 tests  — valid/invalid URL parsing
-test_writer.py          6 tests  — JSON output, unicode, empty, directory creation
+test_streams.py        13 tests  — path overrides, PR filtering, since params, transformations
+test_url_parser.py      8 tests  — valid/invalid URL parsing logic
+test_writer.py          6 tests  — JSON output format, unicode handling, directory creation
 ```
 
-### 3.2 E2E Tests
+### 3.2 E2E Tests (Kéo dữ liệu thật)
 
-| # | Test Case | Kết quả | Chi tiết |
-|---|---|---|---|
-| 1 | Full sync (`airbytehq/airbyte-python-cdk`) | PASSED | 3,054 records trong 60s |
-| 2 | Verify JSON files | PASSED | Tất cả 6 files valid JSON |
-| 3 | Incremental `--since 2026-08-01` | PASSED | issues: 86→3, commits: 1842→7 |
-| 4 | Repo không tồn tại (404) | PASSED | `Connection check FAILED: Repository not found` |
-| 5 | URL sai domain | PASSED | `Expected a github.com URL` |
-| 6 | Token sai (401) | PASSED | `Authentication failed` |
-| 7 | Config file (`psf/requests`) | PASSED | 3,891 records từ config.json |
-
-### 3.3 Kết quả chi tiết — Full Sync
-
-**Repo:** `airbytehq/airbyte-python-cdk`
+**Repo:** `kellyjonbrazil/jc` (Public Repo)
 
 ```
 =======================================================
@@ -112,54 +53,41 @@ test_writer.py          6 tests  — JSON output, unicode, empty, directory crea
   Stream                 Records  Output File
   --------------------  --------  -------------------------
   repository                   1  output/repository.json
-  issues                      86  output/issues.json
-  pull_requests             1018  output/pull_requests.json
-  commits                   1842  output/commits.json
-  users                      107  output/users.json
+  issues                     382  output/issues.json
+  pull_requests              306  output/pull_requests.json
+  commits                   3975  output/commits.json
+  users                       30  output/users.json
   --------------------  --------  -------------------------
-  TOTAL                     3054
+  TOTAL                     4694
+=======================================================
+  State : output/state.json
 =======================================================
 ```
 
-### 3.4 Kết quả Incremental Sync
-
-**Repo:** `airbytehq/airbyte-python-cdk`, `--since 2026-08-01`
-
-| Stream | Full Sync | Incremental (since 08-01) | Giảm |
-|---|---|---|---|
-| repository | 1 | 1 | — |
-| issues | 86 | 3 | 96.5% |
-| pull_requests | 1018 | 1018 | 0% (*) |
-| commits | 1842 | 7 | 99.6% |
-| users | 107 | 107 | — |
-
-(*) PR endpoint không hỗ trợ `since` parameter native, cần filter client-side (future improvement).
-
 ---
 
-## 4. Cách chạy
+## 4. Cách chạy dự án
 
 ```bash
-# Cài dependency
+# 1. Cài đặt thư viện (Bao gồm airbyte-cdk)
 pip install -r requirements.txt
 
-# Full sync
+# 2. Chạy Full Sync với Token
 python main.py https://github.com/owner/repo --token ghp_xxxxx
 
-# Incremental sync
+# 3. Chạy Incremental Sync (Chỉ tải dữ liệu mới từ ngày chỉ định)
 python main.py https://github.com/owner/repo --token ghp_xxxxx --since 2026-08-01
 
-# Config file
+# 4. Chạy qua Config File
 python main.py --config config.json
 
-# Chạy tests
-python -m pytest tests/ -v
+# 5. Chạy Unit Test
+pytest tests/
 ```
 
 ---
 
 ## 5. Kết luận
 
-POC đã chứng minh thành công:
-
-**Có thể reuse pattern của Airbyte CDK** để xây dựng connector riêng mà không cần install toàn bộ CDK
+**Chứng minh tính khả thi của việc Tái sử dụng (Reuse) thư viện mã nguồn mở**:
+Bằng cách import thư viện `airbyte-cdk`, chúng ta không cần "phát minh lại bánh xe" đối với các bài toán chung chung như gọi mạng hay phân trang. Đồng thời, việc tự định nghĩa các lớp `Stream` giúp chúng ta hoàn toàn kiểm soát được Business 

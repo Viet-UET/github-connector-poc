@@ -15,7 +15,7 @@ In the real Airbyte connector, ``Commits`` extends
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, MutableMapping, Optional
 
 from connector.github_stream import GithubStream
 
@@ -34,13 +34,15 @@ class CommitsStream(GithubStream):
 
     def request_params(
         self,
-        next_page_token: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        params = super().request_params(next_page_token=next_page_token)
-        if hasattr(self, "_since") and self._since:
-            params["since"] = self._since
+        stream_state: Mapping[str, Any],
+        stream_slice: Mapping[str, Any] = None,
+        next_page_token: Mapping[str, Any] = None,
+    ) -> MutableMapping[str, Any]:
+        params = super().request_params(
+            stream_state=stream_state,
+            stream_slice=stream_slice,
+            next_page_token=next_page_token,
+        )
+        if self.since:
+            params["since"] = self.since
         return params
-
-    def set_since(self, since: Optional[str]) -> None:
-        """Set the incremental ``since`` date filter."""
-        self._since = since
